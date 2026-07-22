@@ -1,9 +1,22 @@
 import React, { useState, useEffect } from 'react';
 import { ShoppingCart, Search, Heart, User, Sun, Moon, ShoppingBag } from 'lucide-react';
 
-export default function Navbar({ onReset, cartItems = [], user = null, onCartClick, searchQuery = '', setSearchQuery = () => {}, onProfileClick, darkMode = true, onToggleDark = () => {} }) {
+export default function Navbar({ 
+  onReset, 
+  cartItems = [], 
+  user = null, 
+  onCartClick, 
+  wishlistCount = 0,
+  onWishlistClick = () => {},
+  searchQuery = '', 
+  setSearchQuery = () => {}, 
+  onProfileClick, 
+  darkMode = true, 
+  onToggleDark = () => {} 
+}) {
   const totalItemsCount = cartItems.reduce((sum, item) => sum + item.quantity, 0);
   const [isAnimating, setIsAnimating] = useState(false);
+  const [isWishlistAnimating, setIsWishlistAnimating] = useState(false);
   const [scrolled, setScrolled] = useState(false);
 
   useEffect(() => {
@@ -13,6 +26,14 @@ export default function Navbar({ onReset, cartItems = [], user = null, onCartCli
       return () => clearTimeout(timer);
     }
   }, [totalItemsCount]);
+
+  useEffect(() => {
+    if (wishlistCount > 0) {
+      setIsWishlistAnimating(true);
+      const timer = setTimeout(() => setIsWishlistAnimating(false), 600);
+      return () => clearTimeout(timer);
+    }
+  }, [wishlistCount]);
 
   useEffect(() => {
     const onScroll = () => setScrolled(window.scrollY > 20);
@@ -60,8 +81,15 @@ export default function Navbar({ onReset, cartItems = [], user = null, onCartCli
         </button>
 
         {/* Wishlist */}
-        <button className="nav-icon-btn" title="Wishlist">
-          <Heart size={16} />
+        <button 
+          className={`nav-cart-btn nav-wishlist-btn ${isWishlistAnimating ? 'cart-bounce-shake' : ''}`} 
+          title={`Wishlist (${wishlistCount} items)`}
+          onClick={onWishlistClick}
+        >
+          <Heart size={16} fill={wishlistCount > 0 ? "var(--danger, #ff4757)" : "none"} stroke={wishlistCount > 0 ? "var(--danger, #ff4757)" : "currentColor"} />
+          {wishlistCount > 0 && (
+            <span className="nav-cart-count wishlist-count-badge">{wishlistCount}</span>
+          )}
         </button>
 
         {/* Cart */}

@@ -1,4 +1,5 @@
 import React, { useState, useEffect } from 'react';
+import { createPortal } from 'react-dom';
 import confetti from 'canvas-confetti';
 import { API_BASE_URL } from '../config';
 import { productService, cartService, addressService, orderService, wishlistService, reviewService, paymentService } from '../services/api';
@@ -79,6 +80,9 @@ export default function ProductsPage({
   setCartItems, 
   isCartOpen, 
   setIsCartOpen,
+  isWishlistOpen = false,
+  setIsWishlistOpen = () => {},
+  onWishlistCountChange = () => {},
   searchQuery = '',
   setSearchQuery = () => {},
   onAddOrder = () => {}
@@ -92,6 +96,7 @@ export default function ProductsPage({
   const [checkoutData, setCheckoutData] = useState(null);
   const [selectedProduct, setSelectedProduct] = useState(null);
   const [favorites, setFavorites] = useState([]);
+  const [wishlistToast, setWishlistToast] = useState(null);
   const [showReviewModal, setShowReviewModal] = useState(false);
   const [orderItemsForReview, setOrderItemsForReview] = useState([]);
 
@@ -168,9 +173,12 @@ export default function ProductsPage({
       (product.productDescription || '').toLowerCase().includes(searchQuery.toLowerCase()) ||
       (product.brandName || '').toLowerCase().includes(searchQuery.toLowerCase());
     
-    const matchesCategory = 
-      activeCategory === 'All' || 
-      (product.category || '').toLowerCase() === activeCategory.toLowerCase();
+    let matchesCategory = true;
+    if (activeCategory === 'Wishlist') {
+      matchesCategory = favorites.includes(Number(product.id)) || favorites.includes(product.id);
+    } else if (activeCategory !== 'All') {
+      matchesCategory = (product.category || '').toLowerCase() === activeCategory.toLowerCase();
+    }
 
     return matchesSearch && matchesCategory;
   });
@@ -192,23 +200,26 @@ export default function ProductsPage({
       2: 'Fashion',
       3: 'Accessories',
     };
+    const qty = p.availableQuantity ?? p.stockQuantity ?? p.quantity ?? 10;
     return {
       id: p.productId.toString(),
+      productId: p.productId,
       productName: p.productName,
       productDescription: p.productDescription,
       brandName: p.brandName,
       originalPrice: p.originalPrice,
       discountPrice: p.discountPrice,
-      availableQuantity: p.availableQuantity,
+      availableQuantity: qty,
+      stockQuantity: qty,
       imageUrl: p.imageUrl && !p.imageUrl.startsWith('http')
         ? `${API_BASE_URL}${p.imageUrl}`
         : p.imageUrl,
       category: categoryMap[p.categoryId] || p.categoryName || 'Electronics',
       rating: p.averageRating > 0 ? p.averageRating : 4.5,
       reviews: p.soldQuantity > 0 ? p.soldQuantity * 3 + 5 : 42,
-      badge: p.availableQuantity < 5 ? 'LOW STOCK' : null,
+      badge: qty < 5 ? 'LOW STOCK' : null,
       variants: [
-        { id: `${p.productId}-default`, label: 'Standard', price: p.discountPrice, inStock: p.availableQuantity > 0, color: '#3E3E3F' }
+        { id: `${p.productId}-default`, label: 'Standard', price: p.discountPrice, inStock: qty > 0, color: '#3E3E3F' }
       ]
     };
   };
@@ -293,16 +304,33 @@ export default function ProductsPage({
   };
 
   const fetchWishlist = async () => {
-    const userId = user?.userId || user?.id;
-    if (!userId) return;
+    const userId = user?.userId || user?.id || 'guest';
+    const localSaved = localStorage.getItem(`zento-wishlist-${userId}`);
+    if (localSaved) {
+      try {
+        const parsed = JSON.parse(localSaved);
+        if (Array.isArray(parsed)) setFavorites(parsed.map(Number));
+      } catch (e) {}
+    }
+    if (!userId || userId === 'guest') return;
     try {
       const backendWishlist = await wishlistService.getWishlistByUserId(userId);
-      const productIds = (backendWishlist || []).map(item => Number(item.productId));
-      setFavorites(productIds);
+      if (backendWishlist && Array.isArray(backendWishlist)) {
+        const productIds = backendWishlist.map(item => Number(item.productId));
+        setFavorites(productIds);
+      }
     } catch (err) {
-      console.error("Failed to fetch wishlist from database:", err);
+      console.warn("Could not sync wishlist with backend API, using local wishlist state:", err);
     }
   };
+
+  useEffect(() => {
+    const userId = user?.userId || user?.id || 'guest';
+    localStorage.setItem(`zento-wishlist-${userId}`, JSON.stringify(favorites));
+    if (onWishlistCountChange) {
+      onWishlistCountChange(favorites.length);
+    }
+  }, [favorites, user]);
 
   useEffect(() => {
     fetchProducts();
@@ -335,6 +363,7 @@ export default function ProductsPage({
       const backendCart = await cartService.addToCart(userId, parseInt(product.id), 1);
       const normalized = normalizeCartResponse(backendCart);
       setCartItems(normalized);
+      setIsWishlistOpen(false);
       setIsCartOpen(true);
     } catch (error) {
       console.error('Cart add error:', error);
@@ -627,12 +656,23 @@ export default function ProductsPage({
     const numericId = Number(productId);
     const isFavorite = favorites.includes(numericId);
 
+    const allProds = products.length > 0 ? products : OFFLINE_PRODUCTS;
+    const targetProduct = allProds.find(p => Number(p.id) === numericId || p.id === productId);
+    const productName = targetProduct ? (targetProduct.productName || targetProduct.name) : 'Item';
+
     // Optimistically update UI favorites state
     setFavorites(prev => 
       prev.includes(numericId) 
         ? prev.filter(id => id !== numericId) 
         : [...prev, numericId]
     );
+
+    // Toast notification
+    setWishlistToast({
+      message: isFavorite ? `Removed "${productName}" from Wishlist` : `Saved "${productName}" to Wishlist`,
+      type: isFavorite ? 'remove' : 'add'
+    });
+    setTimeout(() => setWishlistToast(null), 2500);
 
     // Trigger 3D animation
     setAnimatingWishlist(prev => ({ ...prev, [productId]: true }));
@@ -647,11 +687,7 @@ export default function ProductsPage({
         await wishlistService.addToWishlist(userId, numericId);
       }
     } catch (error) {
-      console.error('Wishlist toggle error:', error);
-      // Rollback UI update on failure
-      setFavorites(prev => 
-        isFavorite ? [...prev, numericId] : prev.filter(id => id !== numericId)
-      );
+      console.warn('Wishlist toggle API warning (persisted locally):', error);
     }
   };
 
@@ -668,6 +704,19 @@ export default function ProductsPage({
   };
 
   const totalItemsCount = cartItems.reduce((sum, item) => sum + item.quantity, 0);
+  const wishlistProducts = favorites.map(favId => {
+    const numericFavId = Number(favId);
+    const matched = products.find(p => Number(p.id) === numericFavId || Number(p.productId) === numericFavId || p.id === String(favId));
+    if (matched) {
+      const qty = matched.stockQuantity ?? matched.availableQuantity ?? 10;
+      return {
+        ...matched,
+        stockQuantity: qty,
+        availableQuantity: qty
+      };
+    }
+    return null;
+  }).filter(Boolean);
 
   // Render Review Modal (only when explicitly triggered from Order History)
   const renderReviewModal = showReviewModal && orderItemsForReview.length > 0 && (
@@ -717,11 +766,52 @@ export default function ProductsPage({
 
       {/* Section 4: Main Catalog grid (Cinematic horizontal scroller) */}
       <section className="catalog-grid-section-main" id="products">
+        {/* Category Selection Filter Bar */}
+        <div className="category-filter-bar" style={{ display: 'flex', gap: '8px', flexWrap: 'wrap', marginBottom: '20px' }}>
+          {['All', 'Electronics', 'Fashion', 'Accessories', 'Wishlist'].map((cat) => {
+            const isWishlistCat = cat === 'Wishlist';
+            const isActive = activeCategory === cat;
+            return (
+              <button
+                key={cat}
+                onClick={() => setActiveCategory(cat)}
+                className={`category-pill ${isActive ? 'active' : ''} ${isWishlistCat ? 'wishlist-pill' : ''}`}
+                style={{
+                  display: 'flex',
+                  alignItems: 'center',
+                  gap: '6px',
+                  padding: '8px 16px',
+                  borderRadius: '20px',
+                  border: isActive ? (isWishlistCat ? '1px solid var(--danger, #ff4757)' : '1px solid var(--accent, #6366f1)') : '1px solid rgba(255, 255, 255, 0.08)',
+                  background: isActive ? (isWishlistCat ? 'rgba(255, 71, 87, 0.15)' : 'rgba(99, 102, 241, 0.15)') : 'rgba(255, 255, 255, 0.03)',
+                  color: isActive ? '#FFFFFF' : 'var(--muted, #a1a1aa)',
+                  fontWeight: isActive ? 600 : 400,
+                  fontSize: '13px',
+                  cursor: 'pointer',
+                  transition: 'all 0.2s ease'
+                }}
+              >
+                {isWishlistCat && <Heart size={14} fill={favorites.length > 0 ? "var(--danger, #ff4757)" : "none"} color={favorites.length > 0 ? "var(--danger, #ff4757)" : "currentColor"} />}
+                <span>{cat}</span>
+                {isWishlistCat && favorites.length > 0 && (
+                  <span className="wishlist-pill-badge" style={{ background: 'var(--danger, #ff4757)', color: '#fff', fontSize: '10px', padding: '1px 6px', borderRadius: '10px', fontWeight: 700 }}>
+                    {favorites.length}
+                  </span>
+                )}
+              </button>
+            );
+          })}
+        </div>
+
         <div className="catalog-header-flex" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '20px' }}>
           <div>
-            <h3 className="section-title">Featured Creations</h3>
+            <h3 className="section-title">
+              {activeCategory === 'Wishlist' ? 'Your Wishlist' : 'Featured Creations'}
+            </h3>
             <p className="catalog-subtitle" style={{ color: 'var(--muted)', fontSize: '13px' }}>
-              Showing {filteredProducts.length} premium products
+              {activeCategory === 'Wishlist' 
+                ? `Showing ${filteredProducts.length} saved favorites`
+                : `Showing ${filteredProducts.length} premium products`}
             </p>
           </div>
           
@@ -763,20 +853,39 @@ export default function ProductsPage({
               </div>
             ) : filteredProducts.length === 0 ? (
               <div className="products-empty-state" style={{ padding: '60px 0', textAlign: 'center', color: 'var(--muted)' }}>
-                <p>No products match your criteria.</p>
-                <button 
-                  onClick={() => { setSearchQuery(''); setActiveCategory('All'); }} 
-                  className="products-retry-btn"
-                  style={{ marginTop: '12px', padding: '8px 16px', background: 'var(--surface)', border: '1px solid var(--border)', color: '#FFFFFF', cursor: 'pointer' }}
-                >
-                  Reset Filters
-                </button>
+                {activeCategory === 'Wishlist' ? (
+                  <>
+                    <Heart size={48} style={{ opacity: 0.2, color: 'var(--danger, #ff4757)', marginBottom: '16px' }} />
+                    <h4 style={{ color: '#FFFFFF', marginBottom: '8px', fontSize: '18px' }}>Your Wishlist is Empty</h4>
+                    <p style={{ maxWidth: '400px', margin: '0 auto 16px auto', fontSize: '13px' }}>
+                      Click the heart icon on any product to save it here for later.
+                    </p>
+                    <button 
+                      onClick={() => setActiveCategory('All')} 
+                      className="hero-cta-primary"
+                      style={{ padding: '10px 24px', fontSize: '13px' }}
+                    >
+                      Browse All Products
+                    </button>
+                  </>
+                ) : (
+                  <>
+                    <p>No products match your criteria.</p>
+                    <button 
+                      onClick={() => { setSearchQuery(''); setActiveCategory('All'); }} 
+                      className="products-retry-btn"
+                      style={{ marginTop: '12px', padding: '8px 16px', background: 'var(--surface)', border: '1px solid var(--border)', color: '#FFFFFF', cursor: 'pointer' }}
+                    >
+                      Reset Filters
+                    </button>
+                  </>
+                )}
               </div>
             ) : (
               <div className="cinematic-scroll-container">
                 <div className="cinematic-products-row">
                   {sortedProducts.map((product) => {
-                    const isFavorite = favorites.includes(product.id);
+                    const isFavorite = favorites.includes(Number(product.id)) || favorites.includes(product.id) || favorites.includes(String(product.id));
                     const activeVarId = activeVariants[product.id] || (product.variants && product.variants[0]?.id);
                     const activeVar = product.variants?.find(v => v.id === activeVarId);
                     const displayPrice = activeVar ? activeVar.price : product.discountPrice;
@@ -800,7 +909,12 @@ export default function ProductsPage({
                           }}
                           title={isFavorite ? "Remove from wishlist" : "Add to wishlist"}
                         >
-                          <Heart size={16} fill={isFavorite ? "var(--danger)" : "none"} stroke={isFavorite ? "var(--danger)" : "currentColor"} />
+                          <Heart 
+                            size={16} 
+                            fill={isFavorite ? "var(--danger, #ff4757)" : "none"} 
+                            color={isFavorite ? "var(--danger, #ff4757)" : "currentColor"} 
+                            stroke={isFavorite ? "var(--danger, #ff4757)" : "currentColor"} 
+                          />
                         </button>
 
                         {/* Badge tags */}
@@ -942,175 +1056,312 @@ export default function ProductsPage({
         </div>
       </section>
 
-      {/* Right Side: Shopping Cart Drawer Panel */}
-      <div className={`cart-sidebar ${isCartOpen ? 'open' : ''}`}>
-        <div className="cart-sidebar-header">
-          <div className="cart-header-title-group">
-            <ShoppingBag size={18} />
-            <h4>Shopping Bag ({totalItemsCount})</h4>
-          </div>
-          <button 
-            className="cart-close-drawer-btn" 
-            onClick={() => setIsCartOpen(false)} 
-            title="Close Drawer"
-          >
-            <X size={18} />
-          </button>
-        </div>
-
-        <div className="cart-items-list">
-          {cartItems.length === 0 ? (
-            <div className="empty-cart-message">
-              <ShoppingCart size={32} style={{ opacity: 0.15, marginBottom: '12px' }} />
-              <p>Your shopping bag is empty.</p>
-              <span className="empty-sub">Choose premium gear from our new arrivals list.</span>
-            </div>
-          ) : (
-            cartItems.map((item) => (
-              <div className="cart-item-row" key={item.cartItemId}>
-                <img src={item.thumbnail} alt={item.name} className="cart-item-img" />
-                <div className="cart-item-details">
-                  <h5>{item.name}</h5>
-                  {item.variantLabel && <span className="cart-item-variant">{item.variantLabel}</span>}
-                  <span className="cart-item-price">₹{(item.price * item.quantity).toFixed(2)}</span>
-                  
-                  {/* Estimated Delivery Date per item */}
-                  <span className="cart-item-delivery">
-                    Delivered by {new Date(item.estimatedDelivery).toLocaleDateString('en-US', { weekday: 'long', month: 'short', day: 'numeric' })}
-                  </span>
-
-                  <div className="cart-item-controls">
-                    <div className="qty-selectors">
-                      <button onClick={() => updateQuantity(item.cartItemId, -1)} className="qty-btn">
-                        <Minus size={10} />
-                      </button>
-                      <span className="qty-number">{item.quantity}</span>
-                      <button onClick={() => updateQuantity(item.cartItemId, 1)} className="qty-btn">
-                        <Plus size={10} />
-                      </button>
-                    </div>
-                    <button onClick={() => removeFromCart(item.cartItemId)} className="cart-remove-btn" title="Remove item">
-                      <Trash2 size={12} />
-                    </button>
-                  </div>
-                </div>
-
-                {/* Move to Wishlist floating icon on hover */}
-                <button 
-                  className="cart-save-later-btn"
-                  onClick={() => {
-                    toggleFavorite(item.productId); // Add to wishlist
-                    removeFromCart(item.cartItemId); // Remove from cart
-                  }}
-                  title="Move to Wishlist"
-                >
-                  <Heart size={14} fill={favorites.includes(item.productId) ? "var(--danger)" : "none"} stroke={favorites.includes(item.productId) ? "var(--danger)" : "currentColor"} />
-                </button>
-              </div>
-            ))
-          )}
-        </div>
-
-        {/* Curated Premium Add-ons / Upsells inside Cart */}
-        {cartItems.length > 0 && (
-          <div className="cart-upsell-container">
-            <span className="cart-upsell-title">Upgrade Your Setup</span>
-            <div className="cart-upsell-item">
-              <div className="cart-upsell-info">
-                <span className="cart-upsell-name">Braided USB-C Cable</span>
-                <span className="cart-upsell-price">₹19.99</span>
+      {/* Right Side: Shopping Cart & Wishlist Drawer Panels (Portalled to document.body) */}
+      {createPortal(
+        <>
+          <div className={`cart-sidebar ${isCartOpen ? 'open' : ''}`}>
+            <div className="cart-sidebar-header">
+              <div className="cart-header-title-group">
+                <ShoppingBag size={18} />
+                <h4>Shopping Bag ({totalItemsCount})</h4>
               </div>
               <button 
-                className="cart-upsell-add-btn"
-                onClick={() => {
-                  const upsellProduct = {
-                    id: 'u1',
-                    productName: 'Zento Braided USB-C Cable',
-                    discountPrice: 19.99,
-                    originalPrice: 19.99,
-                    imageUrl: 'https://images.unsplash.com/photo-1611532736597-de2d4265fba3?w=150&auto=format&fit=crop&q=60',
-                    category: 'Accessories',
-                    stockQuantity: 100,
-                    brandName: 'Zento'
-                  };
-                  addToCart(upsellProduct);
-                }}
-                title="Add to Cart"
+                className="cart-close-drawer-btn" 
+                onClick={() => setIsCartOpen(false)} 
+                title="Close Drawer"
               >
-                <Plus size={12} />
+                <X size={18} />
+              </button>
+            </div>
+
+            <div className="cart-items-list">
+              {cartItems.length === 0 ? (
+                <div className="empty-cart-message">
+                  <ShoppingCart size={32} style={{ opacity: 0.15, marginBottom: '12px' }} />
+                  <p>Your shopping bag is empty.</p>
+                  <span className="empty-sub">Choose premium gear from our new arrivals list.</span>
+                </div>
+              ) : (
+                cartItems.map((item) => (
+                  <div className="cart-item-row" key={item.cartItemId}>
+                    <img src={item.thumbnail} alt={item.name} className="cart-item-img" />
+                    <div className="cart-item-details">
+                      <h5>{item.name}</h5>
+                      {item.variantLabel && <span className="cart-item-variant">{item.variantLabel}</span>}
+                      <span className="cart-item-price">₹{(item.price * item.quantity).toFixed(2)}</span>
+                      
+                      {/* Estimated Delivery Date per item */}
+                      <span className="cart-item-delivery">
+                        Delivered by {new Date(item.estimatedDelivery).toLocaleDateString('en-US', { weekday: 'long', month: 'short', day: 'numeric' })}
+                      </span>
+
+                      <div className="cart-item-controls">
+                        <div className="qty-selectors">
+                          <button onClick={() => updateQuantity(item.cartItemId, -1)} className="qty-btn">
+                            <Minus size={10} />
+                          </button>
+                          <span className="qty-number">{item.quantity}</span>
+                          <button onClick={() => updateQuantity(item.cartItemId, 1)} className="qty-btn">
+                            <Plus size={10} />
+                          </button>
+                        </div>
+                        <button onClick={() => removeFromCart(item.cartItemId)} className="cart-remove-btn" title="Remove item">
+                          <Trash2 size={12} />
+                        </button>
+                      </div>
+                    </div>
+
+                    {/* Move to Wishlist floating icon on hover */}
+                    <button 
+                      className="cart-save-later-btn"
+                      onClick={() => {
+                        toggleFavorite(item.productId); // Add to wishlist
+                        removeFromCart(item.cartItemId); // Remove from cart
+                      }}
+                      title="Move to Wishlist"
+                    >
+                      <Heart size={14} fill={favorites.includes(item.productId) ? "var(--danger)" : "none"} stroke={favorites.includes(item.productId) ? "var(--danger)" : "currentColor"} />
+                    </button>
+                  </div>
+                ))
+              )}
+            </div>
+
+            {/* Curated Premium Add-ons / Upsells inside Cart */}
+            {cartItems.length > 0 && (
+              <div className="cart-upsell-container">
+                <span className="cart-upsell-title">Upgrade Your Setup</span>
+                <div className="cart-upsell-item">
+                  <div className="cart-upsell-info">
+                    <span className="cart-upsell-name">Braided USB-C Cable</span>
+                    <span className="cart-upsell-price">₹19.99</span>
+                  </div>
+                  <button 
+                    className="cart-upsell-add-btn"
+                    onClick={() => {
+                      const upsellProduct = {
+                        id: 'u1',
+                        productName: 'Zento Braided USB-C Cable',
+                        discountPrice: 19.99,
+                        originalPrice: 19.99,
+                        imageUrl: 'https://images.unsplash.com/photo-1611532736597-de2d4265fba3?w=150&auto=format&fit=crop&q=60',
+                        category: 'Accessories',
+                        stockQuantity: 100,
+                        brandName: 'Zento'
+                      };
+                      addToCart(upsellProduct);
+                    }}
+                    title="Add to Cart"
+                  >
+                    <Plus size={12} />
+                  </button>
+                </div>
+              </div>
+            )}
+
+            {/* Promo / Coupon Field */}
+            {cartItems.length > 0 && (
+              <div className="cart-coupon-container">
+                <form className="coupon-input-row" onSubmit={handleApplyCoupon}>
+                  <input 
+                    type="text" 
+                    placeholder="PROMO CODE" 
+                    value={couponInput}
+                    onChange={(e) => setCouponInput(e.target.value)}
+                    className="coupon-input"
+                  />
+                  <button type="submit" className="coupon-apply-btn">Apply</button>
+                </form>
+                {appliedCoupon && (
+                  <div className="coupon-status-msg success">
+                    Applied Code: {appliedCoupon.code} (-{appliedCoupon.discount}%)
+                  </div>
+                )}
+                {couponError && (
+                  <div className="coupon-status-msg error">
+                    {couponError}
+                  </div>
+                )}
+              </div>
+            )}
+
+            {/* Cart Pricing Calculations */}
+            <div className="cart-totals-panel">
+              <div className="total-row">
+                <span>Subtotal:</span>
+                <strong>₹{calculateSubtotal().toFixed(2)}</strong>
+              </div>
+              {appliedCoupon && (
+                <div className="total-row">
+                  <span>Coupon Discount:</span>
+                  <strong style={{ color: 'var(--success)' }}>-₹{getCouponDiscount(calculateSubtotal()).toFixed(2)}</strong>
+                </div>
+              )}
+              <div className="total-row tax">
+                <span>Tax (8%):</span>
+                <strong>₹{calculateTax(calculateSubtotal() - getCouponDiscount(calculateSubtotal())).toFixed(2)}</strong>
+              </div>
+              <div className="total-row tax">
+                <span>Estimated Shipping:</span>
+                <span className="text-free">FREE</span>
+              </div>
+              <div className="total-divider"></div>
+              <div className="total-row final-total">
+                <span>Order Total:</span>
+                <span className="order-final-price">
+                  ₹{(calculateSubtotal() - getCouponDiscount(calculateSubtotal()) + calculateTax(calculateSubtotal() - getCouponDiscount(calculateSubtotal()))).toFixed(2)}
+                </span>
+              </div>
+
+              <button 
+                className="checkout-action-btn"
+                disabled={cartItems.length === 0}
+                onClick={handleCheckout}
+              >
+                <ShieldCheck size={16} />
+                <span>Secure Checkout</span>
               </button>
             </div>
           </div>
-        )}
 
-        {/* Promo / Coupon Field */}
-        {cartItems.length > 0 && (
-          <div className="cart-coupon-container">
-            <form className="coupon-input-row" onSubmit={handleApplyCoupon}>
-              <input 
-                type="text" 
-                placeholder="PROMO CODE" 
-                value={couponInput}
-                onChange={(e) => setCouponInput(e.target.value)}
-                className="coupon-input"
-              />
-              <button type="submit" className="coupon-apply-btn">Apply</button>
-            </form>
-            {appliedCoupon && (
-              <div className="coupon-status-msg success">
-                Applied Code: {appliedCoupon.code} (-{appliedCoupon.discount}%)
+          {/* Right Side: Wishlist Drawer Panel */}
+          <div className={`wishlist-sidebar ${isWishlistOpen ? 'open' : ''}`}>
+            <div className="cart-sidebar-header">
+              <div className="cart-header-title-group">
+                <Heart size={18} fill="var(--danger, #ff4757)" color="var(--danger, #ff4757)" />
+                <h4>Wishlist ({favorites.length})</h4>
               </div>
-            )}
-            {couponError && (
-              <div className="coupon-status-msg error">
-                {couponError}
+              <button 
+                className="cart-close-drawer-btn" 
+                onClick={() => setIsWishlistOpen(false)} 
+                title="Close Wishlist"
+              >
+                <X size={18} />
+              </button>
+            </div>
+
+            <div className="cart-items-list">
+              {wishlistProducts.length === 0 ? (
+                <div className="empty-cart-message">
+                  <Heart size={36} style={{ opacity: 0.2, color: 'var(--danger, #ff4757)', marginBottom: '12px' }} />
+                  <p>Your wishlist is empty.</p>
+                  <span className="empty-sub">Tap the heart icon on any product to save it for later.</span>
+                  <button 
+                    className="wishlist-explore-btn"
+                    onClick={() => setIsWishlistOpen(false)}
+                    style={{ marginTop: '16px', padding: '10px 20px', borderRadius: '20px', background: 'var(--accent, #6366f1)', color: '#fff', border: 'none', cursor: 'pointer', fontWeight: 600, fontSize: '12px' }}
+                  >
+                    Explore Catalog
+                  </button>
+                </div>
+              ) : (
+                wishlistProducts.map((item) => (
+                  <div className="cart-item-row" key={item.id}>
+                    <img src={item.imageUrl} alt={item.productName || item.name} className="cart-item-img" />
+                    <div className="cart-item-details">
+                      <h5>{item.productName || item.name}</h5>
+                      <span className="cart-item-variant">{item.brandName || item.category}</span>
+                      <span className="cart-item-price">₹{item.discountPrice}</span>
+                      
+                      <span className="cart-item-delivery" style={{ color: item.stockQuantity > 0 ? 'var(--success, #2ed573)' : 'var(--danger, #ff4757)' }}>
+                        {item.stockQuantity > 0 ? 'In Stock' : 'Out of Stock'}
+                      </span>
+
+                      <div className="cart-item-controls" style={{ marginTop: '8px', gap: '8px', display: 'flex' }}>
+                        <button 
+                          onClick={() => {
+                            addToCart(item);
+                            toggleFavorite(item.id);
+                          }} 
+                          className="wishlist-move-bag-btn"
+                          disabled={item.stockQuantity <= 0}
+                          style={{
+                            padding: '6px 12px',
+                            borderRadius: '6px',
+                            background: 'var(--accent, #6366f1)',
+                            color: '#FFFFFF',
+                            border: 'none',
+                            fontSize: '11px',
+                            fontWeight: 600,
+                            cursor: item.stockQuantity > 0 ? 'pointer' : 'not-allowed',
+                            opacity: item.stockQuantity > 0 ? 1 : 0.5,
+                            display: 'flex',
+                            alignItems: 'center',
+                            gap: '6px'
+                          }}
+                        >
+                          <ShoppingBag size={12} />
+                          Move to Bag
+                        </button>
+
+                        <button 
+                          onClick={() => toggleFavorite(item.id)} 
+                          className="cart-remove-btn" 
+                          title="Remove from wishlist"
+                        >
+                          <Trash2 size={12} />
+                        </button>
+                      </div>
+                    </div>
+                  </div>
+                ))
+              )}
+            </div>
+
+            {wishlistProducts.length > 0 && (
+              <div className="cart-totals-panel" style={{ marginTop: 'auto', paddingTop: '16px', borderTop: '1px solid var(--border)' }}>
+                <button 
+                  className="checkout-action-btn"
+                  onClick={() => {
+                    wishlistProducts.forEach(item => {
+                      if (item.stockQuantity > 0) addToCart(item);
+                    });
+                    favorites.forEach(id => toggleFavorite(id));
+                  }}
+                  style={{ width: '100%', marginBottom: '10px', display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '8px' }}
+                >
+                  <ShoppingBag size={16} />
+                  <span>Move All to Shopping Bag</span>
+                </button>
+
+                <button 
+                  onClick={() => {
+                    setFavorites([]);
+                    setWishlistToast({ message: 'Wishlist cleared', type: 'remove' });
+                    setTimeout(() => setWishlistToast(null), 2500);
+                  }}
+                  style={{
+                    width: '100%',
+                    padding: '10px',
+                    borderRadius: '10px',
+                    background: 'rgba(255, 255, 255, 0.04)',
+                    color: 'var(--muted)',
+                    border: '1px solid rgba(255, 255, 255, 0.08)',
+                    cursor: 'pointer',
+                    fontSize: '12px',
+                    fontWeight: 500
+                  }}
+                >
+                  Clear Wishlist
+                </button>
               </div>
             )}
           </div>
-        )}
 
-        {/* Cart Pricing Calculations */}
-        <div className="cart-totals-panel">
-          <div className="total-row">
-            <span>Subtotal:</span>
-            <strong>₹{calculateSubtotal().toFixed(2)}</strong>
-          </div>
-          {appliedCoupon && (
-            <div className="total-row">
-              <span>Coupon Discount:</span>
-              <strong style={{ color: 'var(--success)' }}>-₹{getCouponDiscount(calculateSubtotal()).toFixed(2)}</strong>
+          {/* Drawer Overlay Backdrop */}
+          {(isCartOpen || isWishlistOpen) && (
+            <div className="cart-drawer-backdrop" onClick={() => { setIsCartOpen(false); setIsWishlistOpen(false); }}></div>
+          )}
+
+          {/* Toast Notification */}
+          {wishlistToast && (
+            <div className={`wishlist-toast ${wishlistToast.type}`}>
+              <Heart size={16} fill="currentColor" />
+              <span>{wishlistToast.message}</span>
             </div>
           )}
-          <div className="total-row tax">
-            <span>Tax (8%):</span>
-            <strong>₹{calculateTax(calculateSubtotal() - getCouponDiscount(calculateSubtotal())).toFixed(2)}</strong>
-          </div>
-          <div className="total-row tax">
-            <span>Estimated Shipping:</span>
-            <span className="text-free">FREE</span>
-          </div>
-          <div className="total-divider"></div>
-          <div className="total-row final-total">
-            <span>Order Total:</span>
-            <span className="order-final-price">
-              ₹{(calculateSubtotal() - getCouponDiscount(calculateSubtotal()) + calculateTax(calculateSubtotal() - getCouponDiscount(calculateSubtotal()))).toFixed(2)}
-            </span>
-          </div>
-
-          <button 
-            className="checkout-action-btn"
-            disabled={cartItems.length === 0}
-            onClick={handleCheckout}
-          >
-            <ShieldCheck size={16} />
-            <span>Secure Checkout</span>
-          </button>
-        </div>
-      </div>
-
-      {/* Drawer Overlay Backdrop on Mobile */}
-      {isCartOpen && (
-        <div className="cart-drawer-backdrop" onClick={() => setIsCartOpen(false)}></div>
+        </>,
+        document.body
       )}
 
       {/* Custom Checkout Receipt Modal */}

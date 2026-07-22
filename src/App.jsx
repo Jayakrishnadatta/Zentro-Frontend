@@ -42,6 +42,8 @@ export default function App() {
   const [successData, setSuccessData] = useState(null);
   const [cartItems, setCartItems] = useState([]);
   const [isCartOpen, setIsCartOpen] = useState(false);
+  const [isWishlistOpen, setIsWishlistOpen] = useState(false);
+  const [wishlistCount, setWishlistCount] = useState(0);
   const [searchQuery, setSearchQuery] = useState('');
 
   // Dark / Light mode — replaces old theme selector
@@ -294,11 +296,36 @@ export default function App() {
   };
 
   const handleToggleCart = () => {
-    setIsCartOpen(prev => !prev);
-    const cartEl = document.querySelector('.cart-sidebar');
-    if (cartEl) {
-      cartEl.scrollIntoView({ behavior: 'smooth' });
-    }
+    setIsCartOpen(prev => {
+      const next = !prev;
+      if (next) {
+        setIsWishlistOpen(false);
+        setIsProfileOpen(false);
+      }
+      return next;
+    });
+  };
+
+  const handleToggleWishlist = () => {
+    setIsWishlistOpen(prev => {
+      const next = !prev;
+      if (next) {
+        setIsCartOpen(false);
+        setIsProfileOpen(false);
+      }
+      return next;
+    });
+  };
+
+  const handleToggleProfile = () => {
+    setIsProfileOpen(prev => {
+      const next = !prev;
+      if (next) {
+        setIsCartOpen(false);
+        setIsWishlistOpen(false);
+      }
+      return next;
+    });
   };
 
   const openAuthModal = (tab) => {
@@ -327,9 +354,11 @@ export default function App() {
           cartItems={cartItems} 
           user={successData} 
           onCartClick={handleToggleCart}
+          wishlistCount={wishlistCount}
+          onWishlistClick={handleToggleWishlist}
           searchQuery={searchQuery}
           setSearchQuery={setSearchQuery}
-          onProfileClick={() => setIsProfileOpen(true)}
+          onProfileClick={handleToggleProfile}
           darkMode={darkMode}
           onToggleDark={() => setDarkMode(d => !d)}
         />
@@ -345,6 +374,9 @@ export default function App() {
             setCartItems={setCartItems} 
             isCartOpen={isCartOpen}
             setIsCartOpen={setIsCartOpen}
+            isWishlistOpen={isWishlistOpen}
+            setIsWishlistOpen={setIsWishlistOpen}
+            onWishlistCountChange={setWishlistCount}
             searchQuery={searchQuery}
             setSearchQuery={setSearchQuery}
             onAddOrder={(newOrder) => setOrders(prev => [newOrder, ...prev])}
