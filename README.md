@@ -91,8 +91,7 @@ The frontend communicates with the Zentro Spring Boot REST API.
 
 **Backend Repository:**
 
-> https://github.com/Jayakrishnadatta/Zomato-Backend.git
-
+>https://github.com/Jayakrishnadatta/Zentro-Backend
 *(Update the link after creating your backend repository.)*
 
 ---
